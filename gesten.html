@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0d14">
+<title>Gesten-Steuerung</title>
+<style>
+:root{--bg:#0b0d14;--card:#151926;--line:#252b3d;--txt:#eef0f6;--mut:#8c93a8;--a:#7c5cff;--b:#22d3ee;--ok:#34d399;--bad:#f43f5e}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:radial-gradient(circle at 20% 0,#1d1740,var(--bg) 45%) fixed;color:var(--txt);font:15px system-ui,sans-serif;padding:14px 14px 90px;max-width:640px;margin-inline:auto}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+h1{font-size:20px;margin:0;background:linear-gradient(90deg,var(--a),var(--b));-webkit-background-clip:text;color:transparent}
+.pill{padding:5px 11px;border-radius:99px;background:var(--card);border:1px solid var(--line);font-size:12px;color:var(--mut)}
+.pill.on{color:var(--ok);border-color:var(--ok)}
+.stage{position:relative;aspect-ratio:3/4;max-height:56vh;width:100%;background:#000;border-radius:22px;overflow:hidden;border:1px solid var(--line)}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.back video,.back canvas{transform:none}
+.hud{position:absolute;left:10px;right:10px;bottom:10px;display:flex;flex-wrap:wrap;gap:6px}
+.chip{position:relative;overflow:hidden;background:#000a;backdrop-filter:blur(8px);padding:7px 12px;border-radius:99px;font-size:13px}
+.chip i{position:absolute;left:0;bottom:0;height:3px;background:linear-gradient(90deg,var(--a),var(--b))}
+.flash{animation:f .5s}@keyframes f{30%{box-shadow:0 0 0 4px var(--ok),0 0 40px var(--ok)}}
+.row{display:flex;gap:8px;margin:10px 0}
+button,select,input{font:inherit;color:var(--txt);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+button{flex:1;cursor:pointer}button:disabled{opacity:.4}
+.primary{background:linear-gradient(90deg,var(--a),#4f7cff);border:0;font-weight:600}
+.danger{background:var(--bad);border:0;font-weight:600}
+input,select{width:100%;margin-top:8px}input[type=range]{padding:0;accent-color:var(--a)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin-bottom:10px}
+.card summary{cursor:pointer;display:flex;justify-content:space-between;gap:8px}
+.card small{color:var(--mut)}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--mut);margin:18px 4px 8px}
+section{display:none}section.show{display:block}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:#0b0d14ee;border-top:1px solid var(--line)}
+nav button{border:0;background:none;color:var(--mut)}nav button.on{background:var(--card);color:var(--txt)}
+#msg{min-height:1.4em;color:var(--ok);text-align:center}#msg a{color:var(--b)}
+ul{list-style:none;padding:0}li{display:flex;justify-content:space-between;padding:9px 4px;border-bottom:1px solid var(--line)}li span{color:var(--mut)}
+</style>
+</head>
+<body>
+<header><h1>✦ Gesten-Steuerung</h1><div class="pill" id="status">Aus</div></header>
+
+<section id="live" class="show">
+  <div class="stage" id="stage">
+    <video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
+    <div class="hud" id="hud"></div>
+  </div>
+  <p id="msg"></p>
+  <div class="row"><button class="primary" id="start">▶ Kamera starten</button><button id="flip" disabled>🔄 Wechseln</button></div>
+  <div class="row"><button id="calib" disabled>🎯 Neutralstellung</button><button id="arm" disabled>⚡ Scharf schalten</button></div>
+</section>
+
+<section id="actions"><div id="cards"></div></section>
+
+<section id="settings">
+  <div class="card">Haltezeit: <b id="holdOut"></b><input type="range" id="hold" min="200" max="2000" step="100"></div>
+  <div class="card">Pause zwischen Aktionen: <b id="coolOut"></b><input type="range" id="cooldown" min="500" max="5000" step="250"></div>
+  <div class="card">Empfindlichkeit: <b id="sensOut"></b><input type="range" id="sens" min="0.6" max="1.4" step="0.1"></div>
+  <div class="card"><label><input type="checkbox" id="mesh" style="width:auto"> Gesichtsnetz und Handpunkte anzeigen</label><br>
+    <label><input type="checkbox" id="sound" style="width:auto"> Ton beim Auslösen</label></div>
+  <div class="row"><button id="export">⬇ Belegung sichern</button><button id="importBtn">⬆ Laden</button></div>
+  <input type="file" id="import" accept=".json" hidden>
+</section>
+
+<section id="history"><h2>Verlauf</h2><ul id="log"></ul></section>
+
+<nav>
+  <button data-tab="live" class="on">📷 Live</button><button data-tab="actions">🧩 Aktionen</button>
+  <button data-tab="settings">⚙️ Optionen</button><button data-tab="history">🕘 Verlauf</button>
+</nav>
+
+<script type="module">
+const GROUPS = {
+  "Gesicht": { face_mouth_open:"Mund auf", face_brows_up:"Augenbrauen hoch", face_smile:"Lächeln", face_pucker:"Kussmund", face_wink_left:"Zwinkern links", face_wink_right:"Zwinkern rechts", face_eyes_closed:"Augen zu" },
+  "Kopf": { head_left:"Kopf nach links", head_right:"Kopf nach rechts", head_up:"Kopf hoch", head_down:"Kopf runter", head_tilt_left:"Links neigen", head_tilt_right:"Rechts neigen" },
+  "Blick": { gaze_left:"Blick links", gaze_right:"Blick rechts", gaze_up:"Blick hoch", gaze_down:"Blick runter" },
+  "Hand": { hand_Open_Palm:"Offene Hand", hand_Closed_Fist:"Faust", hand_Pointing_Up:"Zeigefinger hoch", hand_Thumb_Up:"Daumen hoch", hand_Thumb_Down:"Daumen runter", hand_Victory:"Victory", hand_ILoveYou:"ILY-Zeichen" },
+};
+const NAMES = Object.assign({}, ...Object.values(GROUPS));
+const TYPES = { none:["Keine Aktion"], webhook:["Webhook (Smart Home)","https://…"], url:["Link öffnen","https://…"], speak:["Text vorlesen","Hallo!"], beep:["Signalton"] };
+const $ = id => document.getElementById(id);
+const store = { get(k){ try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }, set(k,v){ try { localStorage.setItem(k, JSON.stringify(v)) } catch {} } };
+
+let actions = store.get("gesten-actions") ?? {};
+const opt = { hold:700, cooldown:1500, sens:1, mesh:true, sound:true, ...store.get("gesten-opt") };
+const token = location.hash.slice(1);   // gesetzt = Seite läuft über server.py
+let serverActions = {};
+
+/* ---------- Oberfläche ---------- */
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button, section").forEach(e => e.classList.remove("on","show"));
+  b.classList.add("on"); $(b.dataset.tab).classList.add("show");
+});
+
+function buildCards() {
+  $("cards").textContent = "";
+  for (const [group, items] of Object.entries(GROUPS)) {
+    const h = document.createElement("h2"); h.textContent = group; $("cards").append(h);
+    for (const [signal, name] of Object.entries(items)) {
+      const a = actions[signal] ?? { type:"none", value:"" };
+      const card = document.createElement("details"); card.className = "card";
+      card.innerHTML = '<summary><b></b><small></small></summary><select></select><input><div class="row"><button>▶ Testen</button></div>';
+      const [title, info] = card.querySelectorAll("b, small"), sel = card.querySelector("select"), inp = card.querySelector("input");
+      title.textContent = name;
+      for (const [k, [label]] of Object.entries(TYPES)) sel.add(new Option(label, k));
+      sel.value = TYPES[a.type] ? a.type : "none"; inp.value = a.value ?? "";
+      const refresh = () => {
+        inp.hidden = !TYPES[sel.value][1]; inp.placeholder = TYPES[sel.value][1] ?? "";
+        info.textContent = serverActions[signal] ? "PC: " + serverActions[signal] : TYPES[sel.value][0];
+      };
+      sel.onchange = inp.oninput = () => { actions[signal] = { type:sel.value, value:inp.value.trim() }; store.set("gesten-actions", actions); refresh(); };
+      card.querySelector("button").onclick = () => run(signal);
+      refresh(); $("cards").append(card);
+    }
+  }
+}
+
+for (const id of ["hold","cooldown","sens","mesh","sound"]) {
+  const el = $(id), check = el.type === "checkbox";
+  el[check ? "checked" : "value"] = opt[id];
+  const show = () => { $("holdOut").textContent = opt.hold/1000 + " s"; $("coolOut").textContent = opt.cooldown/1000 + " s"; $("sensOut").textContent = Math.round(opt.sens*100) + " %"; };
+  el.oninput = () => { opt[id] = check ? el.checked : +el.value; store.set("gesten-opt", opt); show(); };
+  show();
+}
+
+$("export").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(actions, null, 2)], { type:"application/json" }));
+  a.download = "gesten-belegung.json"; a.click();
+};
+$("importBtn").onclick = () => $("import").click();
+$("import").onchange = async e => {
+  try {
+    const data = JSON.parse(await e.target.files[0].text());
+    actions = Object.fromEntries(Object.entries(data).filter(([k, v]) => NAMES[k] && TYPES[v?.type]));
+    store.set("gesten-actions", actions); buildCards(); alert("Belegung geladen");
+  } catch { alert("Datei nicht lesbar"); }
+  e.target.value = "";
+};
+
+/* ---------- Aktionen ---------- */
+let audio;
+function beep() {
+  audio ??= new AudioContext(); audio.resume();
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = 880; g.gain.value = .15; o.connect(g).connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + .12);
+}
+function say(text, ok = true) {
+  $("msg").textContent = text;
+  const li = document.createElement("li"), t = document.createElement("span");
+  li.textContent = (ok ? "✅ " : "⚠️ ") + text; t.textContent = new Date().toLocaleTimeString("de-DE");
+  li.append(t); $("log").prepend(li);
+  if ($("log").children.length > 50) $("log").lastChild.remove();
+}
+async function run(signal) {
+  const a = actions[signal], name = NAMES[signal];
+  if (opt.sound) beep();
+  navigator.vibrate?.(80);
+  $("stage").classList.remove("flash"); void $("stage").offsetWidth; $("stage").classList.add("flash");
+  try {
+    if (serverActions[signal]) {
+      const r = await fetch("/trigger", { method:"POST", headers:{ "X-Token":token }, body:JSON.stringify({ signal }) });
+      const d = await r.json(); return say(`${name}: ${d.ok ?? d.error}`, r.ok);
+    }
+    if (!a || a.type === "none") return say(`${name}: keine Aktion belegt`, false);
+    if (a.type === "beep") { if (!opt.sound) beep(); }
+    else if (a.type === "speak") speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(a.value), { lang:"de-DE" }));
+    else {
+      if (!/^https?:\/\//i.test(a.value)) return say(`${name}: Adresse fehlt oder ist ungültig`, false);
+      if (a.type === "webhook") await fetch(a.value, { method:"POST", mode:"no-cors" });
+      else {
+        say(`${name}: Link bereit`);
+        const link = Object.assign(document.createElement("a"), { href:a.value, target:"_blank", rel:"noopener", textContent:" Öffnen ↗" });
+        return $("msg").append(link);   // Browser blockieren automatisches Öffnen
+      }
+    }
+    say(`${name}: ausgeführt`);
+  } catch { say(`${name}: fehlgeschlagen`, false); }
+}
+
+/* ---------- Erkennung ---------- */
+function headPose(lm, w, h) {
+  const n = lm[1], l = lm[234], r = lm[454], top = lm[10], chin = lm[152], e1 = lm[33], e2 = lm[263];
+  return { yaw:(n.x - (l.x+r.x)/2)/(r.x-l.x), pitch:(n.y-top.y)/(chin.y-top.y), roll:Math.atan2((e2.y-e1.y)*h, (e2.x-e1.x)*w) };
+}
+function faceSignals(s, p, z) {
+  const k = opt.sens, out = [], v = n => (s[n] ?? 0) * k, avg = (a, b) => (v(a)+v(b))/2;
+  const dy = (p.yaw-z.yaw)*k, dp = (p.pitch-z.pitch)*k, dr = (p.roll-z.roll)*k;
+  const add = (cond, id) => cond && out.push(id);
+  add(dy > .12, "head_left"); add(dy < -.12, "head_right");
+  add(dp < -.07, "head_up"); add(dp > .07, "head_down");
+  add(dr > .25, "head_tilt_left"); add(dr < -.25, "head_tilt_right");
+  add(v("jawOpen") > .55, "face_mouth_open"); add(v("browInnerUp") > .6, "face_brows_up");
+  add(avg("mouthSmileLeft","mouthSmileRight") > .65, "face_smile"); add(v("mouthPucker") > .85, "face_pucker");
+  const L = v("eyeBlinkLeft"), R = v("eyeBlinkRight");
+  add(L > .5 && R < .3, "face_wink_left"); add(R > .5 && L < .3, "face_wink_right"); add(L > .6 && R > .6, "face_eyes_closed");
+  if (Math.abs(dy) < .08 && Math.abs(dp) < .05 && L < .5 && R < .5) {
+    add(avg("eyeLookOutLeft","eyeLookInRight") > .6, "gaze_left"); add(avg("eyeLookOutRight","eyeLookInLeft") > .6, "gaze_right");
+    add(avg("eyeLookUpLeft","eyeLookUpRight") > .5, "gaze_up"); add(avg("eyeLookDownLeft","eyeLookDownRight") > .6, "gaze_down");
+  }
+  return out;
+}
+
+const state = new Map(); let last = -Infinity;
+function update(active, now) {
+  for (const k of state.keys()) if (!active.includes(k)) state.delete(k);
+  return active.map(k => {
+    const s = state.get(k) ?? { since:now, done:false }; state.set(k, s);
+    const progress = Math.min(1, (now - s.since)/opt.hold);
+    const fire = !s.done && progress >= 1 && now - last >= opt.cooldown;
+    if (fire) { s.done = true; last = now; }
+    return { id:k, progress, fire };
+  });
+}
+
+const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MODELS = "https://storage.googleapis.com/mediapipe-models";
+let face, hands, stream, neutral, pose, armed = false, facing = "user", lastTime = -1;
+
+async function openCamera() {
+  stream?.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:facing, width:{ideal:640}, height:{ideal:480} } });
+  $("video").srcObject = stream; await $("video").play();
+  $("stage").classList.toggle("back", facing !== "user"); neutral = null;
+}
+
+$("start").onclick = async () => {
+  $("start").disabled = true; $("start").textContent = "⏳ Lädt …";
+  try {
+    await openCamera();
+    const { FilesetResolver, FaceLandmarker, GestureRecognizer } = await import(CDN + "/vision_bundle.mjs");
+    const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
+    face = await FaceLandmarker.createFromOptions(files, { baseOptions:{ modelAssetPath:MODELS + "/face_landmarker/face_landmarker/float16/1/face_landmarker.task" }, runningMode:"VIDEO", outputFaceBlendshapes:true, numFaces:1 });
+    hands = await GestureRecognizer.createFromOptions(files, { baseOptions:{ modelAssetPath:MODELS + "/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task" }, runningMode:"VIDEO", numHands:2 });
+    $("start").textContent = "● Kamera läuft"; $("status").textContent = "Testmodus";
+    for (const id of ["flip","calib","arm"]) $(id).disabled = false;
+    navigator.wakeLock?.request("screen").catch(() => {});
+    loop();
+  } catch (e) {
+    stream?.getTracks().forEach(t => t.stop());
+    $("start").disabled = false; $("start").textContent = "▶ Kamera starten";
+    say("Start fehlgeschlagen: " + e.message, false);
+  }
+};
+$("flip").onclick = async () => { facing = facing === "user" ? "environment" : "user"; try { await openCamera(); } catch (e) { say("Kamerawechsel: " + e.message, false); } };
+$("calib").onclick = () => { if (pose) { neutral = pose; say("Neutralstellung gespeichert"); } };
+$("arm").onclick = () => {
+  armed = !armed; state.clear();
+  $("arm").textContent = armed ? "■ Stopp" : "⚡ Scharf schalten"; $("arm").className = armed ? "danger" : "";
+  $("status").textContent = armed ? "Aktiv" : "Testmodus"; $("status").classList.toggle("on", armed);
+  if (armed) { audio ??= new AudioContext(); audio.resume(); }
+};
+
+function draw(points) {
+  const c = $("overlay"), v = $("video"), x = c.getContext("2d");
+  if (c.width !== v.videoWidth) { c.width = v.videoWidth; c.height = v.videoHeight; }
+  x.clearRect(0, 0, c.width, c.height);
+  if (!opt.mesh) return;
+  for (const [list, color, size] of points) { x.fillStyle = color; for (const p of list) x.fillRect(p.x*c.width, p.y*c.height, size, size); }
+}
+
+function loop() {
+  const v = $("video");
+  if (v.currentTime !== lastTime && v.videoWidth) {
+    lastTime = v.currentTime;
+    const now = performance.now(), active = new Set(), points = [];
+    const f = face.detectForVideo(v, now);
+    if (f.faceLandmarks.length) {
+      const lm = f.faceLandmarks[0];
+      pose = headPose(lm, v.videoWidth, v.videoHeight); neutral ??= pose;
+      faceSignals(Object.fromEntries(f.faceBlendshapes[0].categories.map(c => [c.categoryName, c.score])), pose, neutral).forEach(s => active.add(s));
+      points.push([lm, "#22d3ee99", 1.6]);
+    }
+    const h = hands.recognizeForVideo(v, now);
+    h.gestures.forEach(g => { if (g[0].categoryName !== "None" && g[0].score > .6) active.add("hand_" + g[0].categoryName); });
+    h.landmarks.forEach(l => points.push([l, "#a78bfa", 6]));
+    draw(points);
+    $("hud").textContent = "";
+    for (const t of update([...active].filter(id => NAMES[id]), now)) {
+      const chip = document.createElement("div"), bar = document.createElement("i");
+      chip.className = "chip"; chip.textContent = NAMES[t.id]; bar.style.width = t.progress*100 + "%";
+      chip.append(bar); $("hud").append(chip);
+      if (t.fire) armed ? run(t.id) : say("Erkannt (Test): " + NAMES[t.id]);
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+buildCards();
+if (token) fetch("/actions", { headers:{ "X-Token":token } }).then(r => r.ok ? r.json() : Promise.reject())
+  .then(d => { serverActions = d; buildCards(); }).catch(() => say("PC-Verbindung fehlgeschlagen", false));
+</script>
+</body>
+</html>
